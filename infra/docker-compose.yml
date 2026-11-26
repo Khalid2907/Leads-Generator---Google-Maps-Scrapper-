@@ -1,0 +1,76 @@
+# MapLead local stack: PostGIS, Redis, MinIO (S3-compatible exports), API, worker, web.
+# Usage (from repo root):  docker compose -f infra/docker-compose.yml --env-file .env up --build
+name: maplead
+
+services:
+  postgres:
+    image: postgis/postgis:16-3.4
+    environment:
+      POSTGRES_DB: maplead
+      POSTGRES_USER: maplead
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-maplead_dev_only}
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U maplead -d maplead"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports: ["6379:6379"]
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  minio:
+    image: minio/minio:latest
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:-maplead}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:-maplead_dev_only}
+    ports: ["9000:9000", "9001:9001"]
+    volumes: [miniodata:/data]
+
+  api:
+    build: { context: ../apps/api }
+    env_file: [../.env]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://maplead:${POSTGRES_PASSWORD:-maplead_dev_only}@postgres:5432/maplead
+      REDIS_URL: redis://redis:6379/0
+    command: ["sh", "-c", "alembic upgrade head && uvicorn app.main:create_app --factory --host 0.0.0.0 --port 8000"]
+    ports: ["8000:8000"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  # Background worker (search orchestration, enrichment, exports) — activated in Phase 2.
+  worker:
+    build: { context: ../apps/api }
+    env_file: [../.env]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://maplead:${POSTGRES_PASSWORD:-maplead_dev_only}@postgres:5432/maplead
+      REDIS_URL: redis://redis:6379/0
+    command: ["arq", "app.workers.settings.WorkerSettings"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    profiles: ["worker"]
+
+  web:
+    build: { context: ../apps/web }
+    environment:
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+    ports: ["3000:3000"]
+    depends_on: [api]
+    profiles: ["web"]
+
+volumes:
+  pgdata:
+  redisdata:
+  miniodata:
