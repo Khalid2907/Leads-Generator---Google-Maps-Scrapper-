@@ -1,0 +1,26 @@
+# Render Blueprint for MapLead FastAPI Backend + Managed Postgres & Redis
+# Pair with Vercel hosting the Next.js frontend (Root Directory: apps/web).
+services:
+  - type: web
+    name: maplead-api
+    runtime: docker
+    rootDir: apps/api
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: APP_MODE
+        value: demo
+      - key: ENVIRONMENT
+        value: production
+      - key: LOG_LEVEL
+        value: INFO
+      - key: LOG_JSON
+        value: "true"
+      - key: PORT
+        value: "8000"
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: CORS_ORIGINS
+        sync: false
+      - key: GOOGLE_PLACES_SERVER_KEY
+        sync: false

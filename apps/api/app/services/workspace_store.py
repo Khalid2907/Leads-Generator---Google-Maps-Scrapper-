@@ -10,10 +10,7 @@ Enforces:
 
 from __future__ import annotations
 
-import csv
 import hashlib
-import io
-import json
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -48,6 +45,15 @@ from app.schemas.api import (
     SearchExecuteRequest,
     SearchExecuteResponse,
     SearchJobSummaryOut,
+)
+from app.services.exporter import (
+    CSV_MIME,
+    JSON_MIME,
+    XLSX_MIME,
+    build_csv,
+    build_json,
+    build_xlsx,
+    validate_columns,
 )
 
 DEFAULT_EXPORT_COLUMNS: list[str] = [
@@ -267,7 +273,14 @@ class WorkspaceStore:
         if biz.rating and biz.rating >= 4.6:
             tags.append("top-rated")
 
-        assignee = self.team_members[idx % 4]
+        # Real provider records start as honest, untouched leads. Only synthetic demo records get
+        # varied CRM state so the demo UI has something to show; nothing is invented for live data.
+        assignee: dict[str, Any] | None = None
+        if biz.provider == "demo":
+            assignee = self.team_members[idx % 4]
+        else:
+            initial_status = "new"
+            initial_priority = "medium"
         contacts_list = [
             {
                 "contact_type": c.contact_type,
@@ -321,8 +334,8 @@ class WorkspaceStore:
             "status": initial_status,
             "priority": initial_priority,
             "tags": tags,
-            "assignee_id": assignee["id"],
-            "assignee_name": assignee["full_name"],
+            "assignee_id": assignee["id"] if assignee else None,
+            "assignee_name": assignee["full_name"] if assignee else None,
             "follow_up_at": None,
             "last_contacted_at": None,
             "custom_fields": {},
@@ -539,7 +552,8 @@ class WorkspaceStore:
         sort_dir: str = "desc",
         page: int = 1,
         page_size: int = 100,
-    ) -> tuple[list[LeadOut], int]:
+        raw: bool = False,
+    ) -> tuple[list[Any], int]:
         results: list[dict[str, Any]] = []
         q_norm = normalize_business_name(q) if q else None
 
@@ -550,6 +564,7 @@ class WorkspaceStore:
                 q_norm not in item["name_normalized"]
                 and q_lower not in (item.get("address_full") or "").lower()
                 and q_lower not in (item.get("primary_category") or "").lower()
+                and q_lower not in (item.get("city") or "").lower()
             ):
                 continue
             if category and item["primary_category"] != category:
@@ -600,6 +615,8 @@ class WorkspaceStore:
         total = len(results)
         start = max(0, (page - 1) * page_size)
         sliced = results[start : start + page_size]
+        if raw:
+            return sliced, total
         return [self._to_lead_out(r) for r in sliced], total
 
     def get_lead(self, lead_id: str) -> LeadOut:
@@ -704,10 +721,16 @@ class WorkspaceStore:
         socials_found = 0
         domains_inspected = 0
         enriched_leads: list[LeadOut] = []
+        skipped_real = 0
 
         for lid in target_ids:
             rec = self.leads.get(lid)
             if not rec:
+                continue
+            # A real website crawler is not implemented yet. Generating guessed emails/socials for
+            # real businesses would be fabricated data, so only synthetic demo records are enriched.
+            if rec["provider"] != "demo":
+                skipped_real += 1
                 continue
             domain = rec.get("website_domain")
             if only_with_website and not domain:
@@ -723,19 +746,19 @@ class WorkspaceStore:
                             "contact_type": "email",
                             "value": email_val,
                             "normalized_value": email_val,
-                            "source": f"website_crawler:{rec['website_url']}",
+                            "source": "demo_synthetic_enrichment",
                             "discovered_at": now_iso,
-                            "verification_status": "found_on_website",
+                            "verification_status": "synthetic_demo",
                             "confidence": 0.92,
                             "is_primary": True,
                         }
                     )
                     rec["field_status"]["email"] = FieldProvenance(
                         state=FieldStateKind.AVAILABLE,
-                        source="website_crawler",
+                        source="demo_synthetic_enrichment",
                         checked_at=now,
                         confidence=0.92,
-                        verification_status="found_on_website",
+                        verification_status="synthetic_demo",
                     ).to_dict()
                     emails_found += 1
 
@@ -749,10 +772,10 @@ class WorkspaceStore:
                     rec["social_links"] = socials
                     rec["field_status"]["social_links"] = FieldProvenance(
                         state=FieldStateKind.AVAILABLE,
-                        source="website_crawler",
+                        source="demo_synthetic_enrichment",
                         checked_at=now,
                         confidence=0.88,
-                        verification_status="found_on_website",
+                        verification_status="synthetic_demo",
                     ).to_dict()
                     socials_found += len(socials)
 
@@ -778,9 +801,9 @@ class WorkspaceStore:
                     0,
                     {
                         "id": f"act-{uuid.uuid4().hex[:8]}",
-                        "actor_name": "Website Enrichment Engine",
+                        "actor_name": "Demo Enrichment (synthetic)",
                         "activity_type": "enrichment",
-                        "summary": f"Enriched public contacts from {domain} (confidence 0.92)",
+                        "summary": f"Synthetic demo contacts generated for {domain} (not real data)",
                         "occurred_at": now_iso,
                     },
                 )
@@ -793,14 +816,34 @@ class WorkspaceStore:
             "emails_discovered": emails_found,
             "socials_discovered": socials_found,
             "domains_inspected": domains_inspected,
+            "skipped_unsupported": skipped_real,
+            "notice": (
+                f"{skipped_real} real lead(s) skipped: live website enrichment is not implemented yet."
+                if skipped_real
+                else None
+            ),
             "leads": enriched_leads,
         }
 
-    def generate_export(self, req: ExportRequest) -> ExportResponse:
+    def _collect_export(
+        self, req: ExportRequest
+    ) -> tuple[list[dict[str, Any]], list[str], list[str], list[str]]:
+        """Resolve which records and columns an export contains (shared by every format)."""
         candidates = list(self.leads.values())
-        if req.preset == "selected" and req.lead_ids:
+        if req.preset == "selected":
+            if not req.lead_ids:
+                raise ValidationAppError("Select at least one lead to export the 'selected' preset.")
             wanted = set(req.lead_ids)
             candidates = [c for c in candidates if c["id"] in wanted]
+        elif req.preset == "project":
+            if not req.project_id:
+                raise ValidationAppError("project_id is required for the 'project' preset.")
+            candidates = [c for c in candidates if req.project_id in c["project_ids"]]
+        elif req.preset == "filtered":
+            f = req.filters.model_dump() if req.filters else {}
+            candidates, _ = self.query_leads(
+                **f, project_id=req.project_id, page=1, page_size=max(1, len(self.leads)), raw=True
+            )
         elif req.preset == "with_phone":
             candidates = [c for c in candidates if c.get("phone_e164")]
         elif req.preset == "with_website":
@@ -808,61 +851,42 @@ class WorkspaceStore:
         elif req.preset == "without_website":
             candidates = [c for c in candidates if not c.get("website_url")]
 
-        requested_cols = req.columns or list(DEFAULT_EXPORT_COLUMNS)
+        try:
+            requested_cols = validate_columns(req.columns or list(DEFAULT_EXPORT_COLUMNS))
+        except ValueError as exc:
+            raise ValidationAppError(str(exc)) from exc
+        if not requested_cols:
+            raise ValidationAppError("Choose at least one column to export.")
+
         excluded_cols: set[str] = set()
         policy_notices: list[str] = []
-
-        # Determine if any selected record originates from a restricted provider (e.g. google_places)
-        providers_present = {c["provider"] for c in candidates}
-        for p_key in providers_present:
+        for p_key in sorted({c["provider"] for c in candidates}):
             pol = get_provider_policy(p_key)
             non_exp = pol.non_exportable_fields()
             if non_exp and not req.include_policy_restricted:
-                for col in requested_cols:
-                    if col in non_exp:
-                        excluded_cols.add(col)
+                excluded_cols.update(col for col in requested_cols if col in non_exp)
                 policy_notices.append(f"Provider '{p_key}' policy applied: {pol.summary}")
 
         included_cols = [c for c in requested_cols if c not in excluded_cols]
-
-        rows_out: list[dict[str, Any]] = []
-        for rec in candidates:
-            pol = get_provider_policy(rec["provider"])
-            row: dict[str, Any] = {}
-            for col in included_cols:
-                val = rec.get(col)
-                if isinstance(val, list):
-                    val = ", ".join(str(x) for x in val)
-                elif isinstance(val, dict):
-                    val = "; ".join(f"{k}: {v}" for k, v in val.items())
-                row[col] = val if val is not None else ""
-            rows_out.append(row)
-
-        if req.format == "json":
-            content = json.dumps(
-                {
-                    "generated_at": datetime.now(UTC).isoformat(),
-                    "row_count": len(rows_out),
-                    "policy_notices": policy_notices,
-                    "items": rows_out,
-                },
-                indent=2,
-                ensure_ascii=False,
+        if not included_cols:
+            raise ValidationAppError(
+                "Every requested column is restricted by provider data policy; nothing to export."
             )
-            mime = "application/json"
-            ext = "json"
+        return candidates, included_cols, sorted(excluded_cols), policy_notices
+
+    def build_export_file(self, req: ExportRequest) -> dict[str, Any]:
+        """Produce real file bytes (XLSX / CSV / JSON) for download."""
+        records, cols, excluded, notices = self._collect_export(req)
+        if req.format == "xlsx":
+            content, mime = build_xlsx(records, cols), XLSX_MIME
+        elif req.format == "csv":
+            content, mime = build_csv(records, cols), CSV_MIME
         else:
-            buf = io.StringIO()
-            writer = csv.DictWriter(buf, fieldnames=included_cols)
-            writer.writeheader()
-            for r in rows_out:
-                writer.writerow(r)
-            content = buf.getvalue()
-            mime = "text/csv;charset=utf-8"
-            ext = "csv" if req.format == "csv" else req.format
+            content, mime = build_json(records, cols, notices), JSON_MIME
 
         export_id = f"exp-{uuid.uuid4().hex[:8]}"
-        filename = f"maplead-leads-{req.preset}-{datetime.now(UTC).strftime('%Y%m%d-%H%M%S')}.{ext}"
+        now = datetime.now(UTC)
+        filename = f"maplead-leads-{req.preset}-{now.strftime('%Y%m%d-%H%M%S')}.{req.format}"
         self.export_history.insert(
             0,
             {
@@ -870,26 +894,47 @@ class WorkspaceStore:
                 "format": req.format,
                 "preset": req.preset,
                 "filename": filename,
-                "row_count": len(rows_out),
-                "excluded_policy_columns": sorted(excluded_cols),
-                "created_at": datetime.now(UTC).isoformat(),
+                "row_count": len(records),
+                "size_bytes": len(content),
+                "excluded_policy_columns": excluded,
+                "created_at": now.isoformat(),
             },
         )
+        del self.export_history[100:]
+        return {
+            "export_id": export_id,
+            "filename": filename,
+            "mime_type": mime,
+            "content": content,
+            "row_count": len(records),
+            "included_columns": cols,
+            "excluded_policy_columns": excluded,
+            "policy_notices": notices,
+        }
+
+    def generate_export(self, req: ExportRequest) -> ExportResponse:
+        """Text preview (CSV/JSON) of an export. Binary XLSX must use ``/exports/download``."""
+        if req.format == "xlsx":
+            raise ValidationAppError(
+                "XLSX is a binary format; download it from POST /api/v1/exports/download."
+            )
+        result = self.build_export_file(req)
         return ExportResponse(
-            export_id=export_id,
+            export_id=result["export_id"],
             format=req.format,
-            filename=filename,
-            row_count=len(rows_out),
-            included_columns=included_cols,
-            excluded_policy_columns=sorted(excluded_cols),
-            policy_notices=policy_notices,
-            content=content,
-            mime_type=mime,
+            filename=result["filename"],
+            row_count=result["row_count"],
+            included_columns=result["included_columns"],
+            excluded_policy_columns=result["excluded_policy_columns"],
+            policy_notices=result["policy_notices"],
+            content=result["content"].decode("utf-8-sig"),
+            mime_type=result["mime_type"],
         )
 
     def get_analytics_overview(self) -> dict[str, Any]:
         items = list(self.leads.values())
         total = len(items)
+        new_leads = sum(1 for x in items if x.get("status") in {"new", "not_contacted"})
         with_phone = sum(1 for x in items if x.get("phone_e164"))
         with_website = sum(1 for x in items if x.get("website_url"))
         without_website = total - with_website
@@ -914,6 +959,7 @@ class WorkspaceStore:
 
         return {
             "total_leads": total,
+            "new_leads": new_leads,
             "with_phone": with_phone,
             "with_website": with_website,
             "without_website": without_website,
@@ -928,6 +974,33 @@ class WorkspaceStore:
             "by_status": [{"status": k, "count": v} for k, v in by_status.items()],
             "recent_jobs": [j.model_dump() for j in self.search_jobs[:10]],
         }
+
+    def create_project(self, name: str, description: str, color: str) -> dict[str, Any]:
+        proj_id = f"proj-{uuid.uuid4().hex[:8]}"
+        proj = {
+            "id": proj_id,
+            "name": name.strip(),
+            "description": description.strip(),
+            "color": color or "#4F46E5",
+            "created_at": datetime.now(UTC).isoformat(),
+        }
+        self.projects.insert(0, proj)
+        return {**proj, "leads_count": 0}
+
+    def create_saved_config(self, payload: Any) -> dict[str, Any]:
+        cfg_id = f"cfg-{uuid.uuid4().hex[:8]}"
+        cfg = {
+            "id": cfg_id,
+            "name": payload.name.strip(),
+            "provider": payload.provider,
+            "category_key": payload.category_key,
+            "keywords": payload.keywords.strip(),
+            "field_tier": payload.field_tier.value,
+            "areas": [a.model_dump() for a in payload.areas],
+            "filters": payload.filters,
+        }
+        self.saved_configs.insert(0, cfg)
+        return cfg
 
 
 _STORE_SINGLETON = WorkspaceStore()

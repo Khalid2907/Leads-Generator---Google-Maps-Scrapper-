@@ -326,6 +326,22 @@ class BulkLeadsResponse(BaseModel):
     action: str
 
 
+class ProjectCreateRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=120)
+    description: str = Field(default="", max_length=500)
+    color: str = Field(default="#4F46E5", max_length=24)
+
+
+class SavedConfigCreateRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=140)
+    provider: str = Field(default="demo", max_length=40)
+    category_key: str = Field(default="dentist", max_length=80)
+    keywords: str = Field(default="", max_length=200)
+    field_tier: FieldTier = FieldTier.ENTERPRISE
+    areas: list[CircleAreaIn] = Field(..., min_length=1, max_length=10)
+    filters: dict[str, Any] = Field(default_factory=dict)
+
+
 class EnrichmentRunRequest(BaseModel):
     lead_ids: list[str] | None = None
     only_with_website: bool = True
@@ -340,20 +356,43 @@ class EnrichmentRunResponse(BaseModel):
     emails_discovered: int
     socials_discovered: int
     domains_inspected: int
+    skipped_unsupported: int = 0
+    notice: str | None = None
     leads: list[LeadOut]
 
 
+class ExportFilters(BaseModel):
+    """Same filter vocabulary as ``GET /leads`` so "export filtered" matches the table exactly."""
+
+    q: str | None = Field(default=None, max_length=200)
+    category: str | None = Field(default=None, max_length=100)
+    city: str | None = Field(default=None, max_length=100)
+    status: str | None = Field(default=None, max_length=40)
+    assignee_id: str | None = Field(default=None, max_length=80)
+    has_phone: bool | None = None
+    has_website: bool | None = None
+    has_email: bool | None = None
+    has_social: bool | None = None
+    rating_min: float | None = Field(default=None, ge=0, le=5)
+    reviews_min: int | None = Field(default=None, ge=0)
+    completeness_min: int | None = Field(default=None, ge=0, le=100)
+
+
 class ExportRequest(BaseModel):
-    format: Literal["csv", "json", "xlsx", "pdf"] = "csv"
+    format: Literal["csv", "json", "xlsx"] = "xlsx"
     preset: Literal[
         "all",
         "selected",
+        "filtered",
+        "project",
         "with_phone",
         "with_website",
         "without_website",
     ] = "all"
-    lead_ids: list[str] | None = None
-    columns: list[str] | None = None
+    lead_ids: list[str] | None = Field(default=None, max_length=50_000)
+    project_id: str | None = Field(default=None, max_length=80)
+    filters: ExportFilters | None = None
+    columns: list[str] | None = Field(default=None, max_length=60)
     include_policy_restricted: bool = False
 
 

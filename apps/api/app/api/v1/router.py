@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
+from fastapi.concurrency import run_in_threadpool
 
 from app.core.config import Settings, get_settings
 from app.core.errors import ValidationAppError
@@ -33,11 +35,13 @@ from app.schemas.api import (
     MetaLimitsOut,
     MetaResponse,
     PlannedCellOut,
+    ProjectCreateRequest,
     ProviderCapabilitiesOut,
     ProviderOut,
     ProviderPolicyOut,
     ProvidersListResponse,
     RangeEstimateOut,
+    SavedConfigCreateRequest,
     SearchExecuteRequest,
     SearchExecuteResponse,
     SearchPlanRequest,
@@ -359,6 +363,22 @@ async def list_projects(
     return {"items": items, "saved_configs": store.saved_configs}
 
 
+@router.post("/projects", tags=["projects"])
+async def create_project_endpoint(
+    payload: ProjectCreateRequest,
+    store: WorkspaceStore = Depends(get_workspace_store),
+) -> dict[str, Any]:
+    return store.create_project(payload.name, payload.description, payload.color)
+
+
+@router.post("/search-configs", tags=["projects"])
+async def create_saved_config_endpoint(
+    payload: SavedConfigCreateRequest,
+    store: WorkspaceStore = Depends(get_workspace_store),
+) -> dict[str, Any]:
+    return store.create_saved_config(payload)
+
+
 @router.post("/enrichment/run", response_model=EnrichmentRunResponse, tags=["enrichment"])
 async def run_enrichment_endpoint(
     payload: EnrichmentRunRequest,
@@ -375,6 +395,33 @@ async def run_enrichment_endpoint(
         discover_domain_info=payload.discover_domain_info,
     )
     return EnrichmentRunResponse(**res)
+
+
+@router.post("/exports/download", tags=["exports"])
+async def download_export_endpoint(
+    payload: ExportRequest,
+    settings: Settings = Depends(get_settings),
+    registry: ProviderRegistry = Depends(get_registry),
+    store: WorkspaceStore = Depends(get_workspace_store),
+) -> Response:
+    """Return the export as raw file bytes (genuine XLSX / CSV / JSON) with download headers."""
+    await store.ensure_demo_seed(settings, registry)
+    result = await run_in_threadpool(store.build_export_file, payload)
+    filename: str = result["filename"]
+    return Response(
+        content=result["content"],
+        media_type=result["mime_type"],
+        headers={
+            "Content-Disposition": (
+                f"attachment; filename=\"{filename}\"; filename*=UTF-8''{quote(filename)}"
+            ),
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+            "X-Export-Id": result["export_id"],
+            "X-Export-Row-Count": str(result["row_count"]),
+            "X-Export-Excluded-Columns": ",".join(result["excluded_policy_columns"]),
+        },
+    )
 
 
 @router.post("/exports/generate", response_model=ExportResponse, tags=["exports"])

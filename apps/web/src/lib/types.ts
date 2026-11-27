@@ -214,6 +214,7 @@ export interface SearchJobSummary {
 
 export interface AnalyticsOverview {
   total_leads: number;
+  new_leads?: number;
   with_phone: number;
   with_website: number;
   without_website: number;

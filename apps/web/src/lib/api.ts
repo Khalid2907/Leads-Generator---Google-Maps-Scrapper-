@@ -141,6 +141,32 @@ export async function fetchProjects(): Promise<{
   return apiFetch("/api/v1/projects");
 }
 
+export async function createProject(payload: {
+  name: string;
+  description?: string;
+  color?: string;
+}): Promise<ProjectSummary> {
+  return apiFetch("/api/v1/projects", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function createSavedSearchConfig(payload: {
+  name: string;
+  provider: string;
+  category_key: string;
+  keywords: string;
+  field_tier: FieldTier;
+  areas: Omit<SearchAreaInput, "id">[];
+  filters?: Record<string, unknown>;
+}): Promise<SavedSearchConfig> {
+  return apiFetch("/api/v1/search-configs", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
 export async function runEnrichment(payload: {
   lead_ids?: string[];
   only_with_website: boolean;
@@ -153,6 +179,8 @@ export async function runEnrichment(payload: {
   emails_discovered: number;
   socials_discovered: number;
   domains_inspected: number;
+  skipped_unsupported?: number;
+  notice?: string | null;
   leads: LeadRecord[];
 }> {
   return apiFetch("/api/v1/enrichment/run", {
@@ -161,26 +189,103 @@ export async function runEnrichment(payload: {
   });
 }
 
-export async function generateExport(payload: {
-  format: "csv" | "json" | "xlsx" | "pdf";
-  preset: "all" | "selected" | "with_phone" | "with_website" | "without_website";
+export type ExportFormat = "xlsx" | "csv" | "json";
+export type ExportPreset =
+  | "all"
+  | "selected"
+  | "filtered"
+  | "project"
+  | "with_phone"
+  | "with_website"
+  | "without_website";
+
+export interface ExportFilters {
+  q?: string;
+  category?: string;
+  status?: string;
+  has_phone?: boolean;
+  has_website?: boolean;
+  rating_min?: number;
+  completeness_min?: number;
+}
+
+export interface ExportDownloadRequest {
+  format: ExportFormat;
+  preset: ExportPreset;
   lead_ids?: string[];
+  project_id?: string;
+  filters?: ExportFilters;
   columns?: string[];
-}): Promise<{
-  export_id: string;
-  format: string;
+}
+
+export interface ExportDownloadResult {
   filename: string;
-  row_count: number;
-  included_columns: string[];
-  excluded_policy_columns: string[];
-  policy_notices: string[];
-  content: string;
-  mime_type: string;
-}> {
-  return apiFetch("/api/v1/exports/generate", {
+  rowCount: number;
+  sizeBytes: number;
+  excludedColumns: string[];
+}
+
+function filenameFromDisposition(header: string | null, fallback: string): string {
+  if (!header) return fallback;
+  const star = /filename\*=UTF-8''([^;]+)/i.exec(header);
+  if (star) return decodeURIComponent(star[1]);
+  const plain = /filename="?([^";]+)"?/i.exec(header);
+  return plain ? plain[1] : fallback;
+}
+
+/**
+ * Downloads a genuine export file. The response body is read as a binary Blob and handed to
+ * the browser untouched — never parsed as JSON/text — so XLSX bytes are not corrupted.
+ */
+export async function downloadExport(
+  payload: ExportDownloadRequest
+): Promise<ExportDownloadResult> {
+  const res = await fetch(`${API_BASE_URL}/api/v1/exports/download`, {
     method: "POST",
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
+  if (!res.ok) {
+    const data = await res.json().catch(() => null);
+    throw new Error(
+      data?.error?.message || `Export failed (${res.status} ${res.statusText})`
+    );
+  }
+  const blob = await res.blob();
+  const filename = filenameFromDisposition(
+    res.headers.get("Content-Disposition"),
+    `maplead-export.${payload.format}`
+  );
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  // Revoke on the next tick so Safari/Firefox have started the download.
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  const excluded = res.headers.get("X-Export-Excluded-Columns") || "";
+  return {
+    filename,
+    rowCount: Number(res.headers.get("X-Export-Row-Count") || 0),
+    sizeBytes: blob.size,
+    excludedColumns: excluded ? excluded.split(",") : [],
+  };
+}
+
+export interface ExportHistoryItem {
+  id: string;
+  format: string;
+  preset: string;
+  filename: string;
+  row_count: number;
+  size_bytes?: number;
+  created_at: string;
+}
+
+export async function fetchExportHistory(): Promise<{ items: ExportHistoryItem[] }> {
+  return apiFetch("/api/v1/exports/history");
 }
 
 export async function fetchAnalytics(): Promise<AnalyticsOverview> {

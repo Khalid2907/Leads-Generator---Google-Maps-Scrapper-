@@ -18,6 +18,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     cfg = settings or get_settings()
     configure_logging(level=cfg.log_level, json_logs=cfg.log_json)
 
+    is_production = cfg.environment.lower() == "production"
+    if is_production and "dev-insecure" in cfg.jwt_secret_key.get_secret_value():
+        raise RuntimeError("JWT_SECRET_KEY must be set to a strong secret when ENVIRONMENT=production")
+
     app = FastAPI(
         title=cfg.app_name,
         version=cfg.app_version,
@@ -26,8 +30,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "Provides adaptive quadtree spatial search planning, provider data-policy enforcement, "
             "business normalization, deduplication, CRM lead management, enrichment, and exports."
         ),
-        docs_url="/docs",
-        redoc_url="/redoc",
+        docs_url=None if is_production else "/docs",
+        redoc_url=None if is_production else "/redoc",
     )
 
     if settings is not None:
@@ -36,10 +40,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cfg.cors_origins,
-        allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?",
+        # Localhost wildcard only outside production; production uses the explicit allow-list.
+        allow_origin_regex=None if is_production else r"https?://(localhost|127\.0\.0\.1)(:\d+)?",
         allow_credentials=True,
-        allow_methods=["*"],
+        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["*"],
+        expose_headers=[
+            "Content-Disposition",
+            "X-Request-ID",
+            "X-Export-Id",
+            "X-Export-Row-Count",
+            "X-Export-Excluded-Columns",
+        ],
     )
 
     @app.middleware("http")

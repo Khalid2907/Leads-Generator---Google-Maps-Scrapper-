@@ -262,7 +262,7 @@ def test_api_phase1_contract_and_interactive_pipeline() -> None:
     r_export = client.post("/api/v1/exports/generate", json={"format": "csv", "preset": "all"})
     assert r_export.status_code == 200
     assert r_export.json()["row_count"] > 0
-    assert "external_id,name" in r_export.json()["content"]
+    assert "Place / Business ID,Business Name" in r_export.json()["content"]
 
 
 def test_live_mode_unregisters_demo_provider() -> None:

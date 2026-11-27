@@ -38,18 +38,25 @@ import { LeadsDataTable } from "@/components/leads/LeadsDataTable";
 import {
   addLeadNote,
   bulkUpdateLeads,
+  createProject,
+  createSavedSearchConfig,
+  downloadExport,
   executeSearch,
   fetchAnalytics,
   fetchCategories,
+  fetchExportHistory,
   fetchLeads,
   fetchMeta,
   fetchProjects,
   fetchProviders,
   fetchTeam,
-  generateExport,
   planSearch,
   runEnrichment,
   updateLead,
+  type ExportDownloadResult,
+  type ExportFormat,
+  type ExportHistoryItem,
+  type ExportPreset,
 } from "@/lib/api";
 import type {
   AnalyticsOverview,
@@ -116,6 +123,32 @@ const DEFAULT_CATEGORIES: CategoryInfo[] = [
   },
 ];
 
+const EXPORTABLE_COLUMNS: { key: string; label: string; defaultOn: boolean }[] = [
+  { key: "external_id", label: "Place / Business ID", defaultOn: true },
+  { key: "name", label: "Business Name", defaultOn: true },
+  { key: "primary_category", label: "Category", defaultOn: true },
+  { key: "address_full", label: "Full Address", defaultOn: true },
+  { key: "city", label: "City", defaultOn: true },
+  { key: "state", label: "Governorate / State", defaultOn: true },
+  { key: "country_code", label: "Country", defaultOn: true },
+  { key: "phone_e164", label: "Phone (International E.164)", defaultOn: true },
+  { key: "phone_national", label: "Phone (National)", defaultOn: false },
+  { key: "website_url", label: "Website URL (Clickable)", defaultOn: true },
+  { key: "primary_email", label: "Email Address", defaultOn: true },
+  { key: "social_links", label: "Social Links", defaultOn: true },
+  { key: "rating", label: "Average Rating", defaultOn: true },
+  { key: "reviews_count", label: "Total Reviews", defaultOn: true },
+  { key: "business_status", label: "Business Status", defaultOn: true },
+  { key: "google_maps_url", label: "Google Maps URL (Clickable)", defaultOn: true },
+  { key: "completeness_score", label: "Completeness Score %", defaultOn: true },
+  { key: "status", label: "CRM Lead Status", defaultOn: true },
+  { key: "priority", label: "Priority", defaultOn: true },
+  { key: "tags", label: "Tags", defaultOn: true },
+  { key: "assignee_name", label: "Assigned Team Member", defaultOn: true },
+  { key: "discovered_at", label: "Collected Timestamp (UTC)", defaultOn: true },
+  { key: "provider", label: "Data Source", defaultOn: true },
+];
+
 export function MapLeadPlatform({
   initialSection = "discover",
 }: MapLeadPlatformProps) {
@@ -123,6 +156,7 @@ export function MapLeadPlatform({
     useState<NavSection>(initialSection);
   const [mode, setMode] = useState<"demo" | "live">("demo");
   const [apiConnected, setApiConnected] = useState<boolean>(true);
+  const [initialLoading, setInitialLoading] = useState<boolean>(true);
 
   // Catalog & Workspace State
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
@@ -172,12 +206,19 @@ export function MapLeadPlatform({
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [filterCategory, setFilterCategory] = useState<string>("");
   const [filterStatus, setFilterStatus] = useState<string>("");
+  const [filterProjectId, setFilterProjectId] = useState<string>("");
   const [filterWebsite, setFilterWebsite] = useState<
     "all" | "with_website" | "without_website"
   >("all");
   const [filterPhone, setFilterPhone] = useState<"all" | "with_phone">("all");
   const [filterMinRating, setFilterMinRating] = useState<number>(0);
   const [filterMinCompleteness, setFilterMinCompleteness] = useState<number>(0);
+
+  // Project & Config Creation State
+  const [newProjectName, setNewProjectName] = useState<string>("");
+  const [newProjectDesc, setNewProjectDesc] = useState<string>("");
+  const [savingConfigName, setSavingConfigName] = useState<string>("");
+  const [showSaveConfigBar, setShowSaveConfigBar] = useState<boolean>(false);
 
   // Enrichment & Export State
   const [enriching, setEnriching] = useState<boolean>(false);
@@ -186,35 +227,48 @@ export function MapLeadPlatform({
     leads_processed: number;
     emails_discovered: number;
     socials_discovered: number;
+    notice?: string | null;
   } | null>(null);
-  const [exportFormat, setExportFormat] = useState<
-    "csv" | "json" | "xlsx" | "pdf"
-  >("csv");
-  const [exportPreset, setExportPreset] = useState<
-    "all" | "selected" | "with_phone" | "with_website" | "without_website"
-  >("all");
-  const [lastExportResult, setLastExportResult] = useState<{
-    filename: string;
-    row_count: number;
-    included_columns: string[];
-    excluded_policy_columns: string[];
-    policy_notices: string[];
-    content: string;
-  } | null>(null);
+  const [exportFormat, setExportFormat] = useState<ExportFormat>("xlsx");
+  const [exportPreset, setExportPreset] = useState<ExportPreset>("all");
+  const [exportProjectId, setExportProjectId] = useState<string>(
+    "proj-cairo-healthcare"
+  );
+  const [exportColumns, setExportColumns] = useState<Set<string>>(
+    () =>
+      new Set(
+        EXPORTABLE_COLUMNS.filter((c) => c.defaultOn).map((c) => c.key)
+      )
+  );
+  const [exporting, setExporting] = useState<boolean>(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [lastExportResult, setLastExportResult] =
+    useState<ExportDownloadResult | null>(null);
+  const [exportHistory, setExportHistory] = useState<ExportHistoryItem[]>([]);
 
   // Load Initial Metadata, Catalog, Leads & Analytics
   const loadWorkspaceData = useCallback(async () => {
+    setInitialLoading(true);
     try {
-      const [metaRes, provRes, catRes, leadsRes, projRes, analyticsRes, teamRes] =
-        await Promise.all([
-          fetchMeta(),
-          fetchProviders(),
-          fetchCategories(),
-          fetchLeads({ page_size: 200 }),
-          fetchProjects(),
-          fetchAnalytics(),
-          fetchTeam(),
-        ]);
+      const [
+        metaRes,
+        provRes,
+        catRes,
+        leadsRes,
+        projRes,
+        analyticsRes,
+        teamRes,
+        expHistRes,
+      ] = await Promise.all([
+        fetchMeta(),
+        fetchProviders(),
+        fetchCategories(),
+        fetchLeads({ page_size: 250 }),
+        fetchProjects(),
+        fetchAnalytics(),
+        fetchTeam(),
+        fetchExportHistory().catch(() => ({ items: [] })),
+      ]);
       setApiConnected(true);
       setMode(metaRes.mode);
       setProviders(provRes.items);
@@ -224,8 +278,11 @@ export function MapLeadPlatform({
       setSavedConfigs(projRes.saved_configs);
       setAnalytics(analyticsRes);
       setTeamMembers(teamRes.members);
+      setExportHistory(expHistRes.items);
     } catch {
       setApiConnected(false);
+    } finally {
+      setInitialLoading(false);
     }
   }, []);
 
@@ -318,6 +375,9 @@ export function MapLeadPlatform({
       if (filterStatus && lead.status !== filterStatus) {
         return false;
       }
+      if (filterProjectId && !lead.project_ids.includes(filterProjectId)) {
+        return false;
+      }
       if (filterWebsite === "with_website" && !lead.website_url) {
         return false;
       }
@@ -346,6 +406,7 @@ export function MapLeadPlatform({
     searchQuery,
     filterCategory,
     filterStatus,
+    filterProjectId,
     filterWebsite,
     filterPhone,
     filterMinRating,
@@ -424,6 +485,7 @@ export function MapLeadPlatform({
         leads_processed: res.leads_processed,
         emails_discovered: res.emails_discovered,
         socials_discovered: res.socials_discovered,
+        notice: res.notice ?? null,
       });
       const [leadsRes, analyticsRes] = await Promise.all([
         fetchLeads({ page_size: 250 }),
@@ -436,26 +498,109 @@ export function MapLeadPlatform({
     }
   };
 
-  const handleGenerateExport = async () => {
-    const ids =
-      exportPreset === "selected" ? Array.from(selectedLeadIds) : undefined;
-    const res = await generateExport({
-      format: exportFormat,
-      preset: exportPreset,
-      lead_ids: ids,
+  const toggleExportColumn = (key: string) => {
+    setExportColumns((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
     });
-    setLastExportResult(res);
+  };
 
-    // Trigger browser file download
-    const blob = new Blob([res.content], { type: res.mime_type });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = res.filename;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(url);
+  const handleGenerateExport = async () => {
+    setExportError(null);
+    setExporting(true);
+    try {
+      const ids =
+        exportPreset === "selected" ? Array.from(selectedLeadIds) : undefined;
+      if (exportPreset === "selected" && (!ids || ids.length === 0)) {
+        throw new Error(
+          "Select at least one lead in the Lead Database before exporting the 'Selected Leads' preset."
+        );
+      }
+      const cols = EXPORTABLE_COLUMNS.map((c) => c.key).filter((k) =>
+        exportColumns.has(k)
+      );
+      if (cols.length === 0) {
+        throw new Error("Select at least one column to include in the export.");
+      }
+      const filters =
+        exportPreset === "filtered"
+          ? {
+              q: searchQuery.trim() || undefined,
+              category: filterCategory || undefined,
+              status: filterStatus || undefined,
+              has_phone: filterPhone === "with_phone" ? true : undefined,
+              has_website:
+                filterWebsite === "with_website"
+                  ? true
+                  : filterWebsite === "without_website"
+                    ? false
+                    : undefined,
+              rating_min: filterMinRating > 0 ? filterMinRating : undefined,
+              completeness_min:
+                filterMinCompleteness > 0 ? filterMinCompleteness : undefined,
+            }
+          : undefined;
+      const projectId =
+        exportPreset === "project"
+          ? exportProjectId
+          : exportPreset === "filtered" && filterProjectId
+            ? filterProjectId
+            : undefined;
+
+      const res = await downloadExport({
+        format: exportFormat,
+        preset: exportPreset,
+        lead_ids: ids,
+        project_id: projectId,
+        filters,
+        columns: cols,
+      });
+      setLastExportResult(res);
+      const hist = await fetchExportHistory().catch(() => ({ items: [] }));
+      setExportHistory(hist.items);
+    } catch (err) {
+      setExportError(
+        err instanceof Error ? err.message : "Failed to generate export file"
+      );
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleCreateProject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newProjectName.trim()) return;
+    const created = await createProject({
+      name: newProjectName.trim(),
+      description: newProjectDesc.trim(),
+    });
+    setProjects((prev) => [created, ...prev]);
+    setSelectedProjectId(created.id);
+    setNewProjectName("");
+    setNewProjectDesc("");
+  };
+
+  const handleSaveCurrentConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!savingConfigName.trim()) return;
+    const created = await createSavedSearchConfig({
+      name: savingConfigName.trim(),
+      provider: selectedProvider,
+      category_key: selectedCategory,
+      keywords: customKeywords,
+      field_tier: fieldTier,
+      areas: areas.map(({ center, radius_m, label }) => ({
+        type: "circle",
+        center,
+        radius_m,
+        label,
+      })),
+    });
+    setSavedConfigs((prev) => [created, ...prev]);
+    setSavingConfigName("");
+    setShowSaveConfigBar(false);
   };
 
   const updateActiveAreaCenter = (lat: number, lng: number) => {
@@ -525,13 +670,28 @@ export function MapLeadPlatform({
       mode={mode}
       leadsCount={leads.length}
       apiConnected={apiConnected}
+      onRetryConnection={() => void loadWorkspaceData()}
     >
+      {initialLoading && leads.length === 0 && (
+        <div
+          aria-busy="true"
+          className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4"
+        >
+          {[0, 1, 2, 3].map((i) => (
+            <div
+              key={i}
+              className="h-24 animate-pulse rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-4"
+            />
+          ))}
+        </div>
+      )}
+
       {/* =================================================================
           SECTION 1: DASHBOARD
       ================================================================== */}
       {activeSection === "dashboard" && (
         <div className="space-y-6">
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
             <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-4">
               <div className="flex items-center justify-between text-xs text-zinc-400">
                 <span>Total Qualified Leads</span>
@@ -541,7 +701,9 @@ export function MapLeadPlatform({
                 {analytics?.total_leads ?? leads.length}
               </div>
               <div className="mt-1 text-[11px] text-emerald-400">
-                Deduplicated across {projects.length} projects
+                {analytics?.new_leads ??
+                  leads.filter((l) => l.status === "new").length}{" "}
+                new / uncontacted
               </div>
             </div>
 
@@ -561,6 +723,20 @@ export function MapLeadPlatform({
 
             <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-4">
               <div className="flex items-center justify-between text-xs text-zinc-400">
+                <span>Leads with Websites</span>
+                <Globe className="h-4 w-4 text-sky-400" />
+              </div>
+              <div className="mt-2 text-2xl font-bold text-sky-300 tabular-nums">
+                {analytics?.with_website ??
+                  leads.filter((l) => l.website_url).length}
+              </div>
+              <div className="mt-1 text-[11px] text-zinc-400">
+                Eligible for contact enrichment
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-4">
+              <div className="flex items-center justify-between text-xs text-zinc-400">
                 <span>No-Website Opportunities</span>
                 <Globe className="h-4 w-4 text-amber-400" />
               </div>
@@ -569,7 +745,7 @@ export function MapLeadPlatform({
                   leads.filter((l) => !l.website_url).length}
               </div>
               <div className="mt-1 text-[11px] text-zinc-400">
-                High-conversion digital agency targets
+                High-conversion agency targets
               </div>
             </div>
 
@@ -586,6 +762,126 @@ export function MapLeadPlatform({
               </div>
               <div className="mt-1 text-[11px] text-indigo-300">
                 {analytics?.with_email ?? 0} enriched emails discovered
+              </div>
+            </div>
+          </div>
+
+          {/* Dashboard Breakdowns: Category, Location, Projects & Recent Activity */}
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+            <div className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-4">
+              <div className="flex items-center justify-between">
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                  Leads by Category & Location
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setActiveSection("analytics")}
+                  className="text-[11px] text-indigo-400 hover:text-indigo-300"
+                >
+                  Full Analytics →
+                </button>
+              </div>
+              <div className="mt-3 space-y-2 text-xs">
+                {(analytics?.by_category || []).slice(0, 4).map((c) => (
+                  <div
+                    key={c.key}
+                    className="flex items-center justify-between rounded-lg bg-zinc-950/70 px-2.5 py-1.5"
+                  >
+                    <span className="capitalize text-zinc-200">
+                      {c.key.replace(/_/g, " ")}
+                    </span>
+                    <span className="font-mono text-zinc-300 tabular-nums">
+                      {c.count}
+                    </span>
+                  </div>
+                ))}
+                <div className="pt-1 text-[11px] text-zinc-400">
+                  Top cities:{" "}
+                  {(analytics?.by_city || [])
+                    .slice(0, 4)
+                    .map((c) => `${c.city} (${c.count})`)
+                    .join(" · ") || "—"}
+                </div>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-4">
+              <div className="flex items-center justify-between">
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                  Active Search Projects
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setActiveSection("projects")}
+                  className="text-[11px] text-indigo-400 hover:text-indigo-300"
+                >
+                  Manage Projects →
+                </button>
+              </div>
+              <div className="mt-3 space-y-2 text-xs">
+                {projects.slice(0, 3).map((proj) => (
+                  <button
+                    key={proj.id}
+                    type="button"
+                    onClick={() => {
+                      setFilterProjectId(proj.id);
+                      setActiveSection("leads");
+                    }}
+                    className="flex w-full items-center justify-between rounded-lg border border-zinc-800/80 bg-zinc-950/70 px-3 py-2 text-left hover:border-indigo-500/40"
+                  >
+                    <span className="flex items-center gap-2 truncate font-medium text-zinc-200">
+                      <span
+                        className="h-2.5 w-2.5 shrink-0 rounded-full"
+                        style={{ backgroundColor: proj.color }}
+                      />
+                      <span className="truncate">{proj.name}</span>
+                    </span>
+                    <span className="shrink-0 font-mono text-[11px] text-zinc-400 tabular-nums">
+                      {proj.leads_count} leads
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-4">
+              <div className="flex items-center justify-between">
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                  Recent Search Activity
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setActiveSection(" exports".trim() as NavSection)}
+                  className="text-[11px] text-indigo-400 hover:text-indigo-300"
+                >
+                  Export Data →
+                </button>
+              </div>
+              <div className="mt-3 space-y-2 text-xs">
+                {(analytics?.recent_jobs || []).slice(0, 3).map((job) => (
+                  <div
+                    key={job.id}
+                    className="rounded-lg border border-zinc-800/80 bg-zinc-950/70 px-3 py-2"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="truncate font-medium text-zinc-200">
+                        {job.query_summary}
+                      </span>
+                      <span className="font-mono text-[11px] text-emerald-400 tabular-nums">
+                        +{job.places_new} new
+                      </span>
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-zinc-400 tabular-nums">
+                      {job.cells_done} cells · {job.places_in_area} in radius ·{" "}
+                      {job.duplicates_removed} deduped
+                    </div>
+                  </div>
+                ))}
+                {(analytics?.recent_jobs || []).length === 0 && (
+                  <p className="text-zinc-500">
+                    No search jobs recorded yet in this session.
+                  </p>
+                )}
               </div>
             </div>
           </div>
@@ -992,8 +1288,8 @@ export function MapLeadPlatform({
                   </div>
                 )}
 
-                {/* Primary Run Discovery Button */}
-                <div className="flex items-center gap-2 pt-1">
+                {/* Primary Run Discovery Button & Save Config */}
+                <div className="flex flex-wrap items-center gap-2 pt-1">
                   <button
                     type="button"
                     disabled={executing || planning}
@@ -1012,7 +1308,35 @@ export function MapLeadPlatform({
                       </>
                     )}
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowSaveConfigBar((s) => !s)}
+                    className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2.5 text-xs font-medium text-zinc-200 hover:border-indigo-500"
+                  >
+                    Save Preset
+                  </button>
                 </div>
+
+                {showSaveConfigBar && (
+                  <form
+                    onSubmit={handleSaveCurrentConfig}
+                    className="flex items-center gap-2 rounded-lg border border-indigo-500/30 bg-indigo-950/20 p-2.5"
+                  >
+                    <input
+                      type="text"
+                      value={savingConfigName}
+                      onChange={(e) => setSavingConfigName(e.target.value)}
+                      placeholder="Preset name (e.g. All Cardiologists in Maadi 5km)..."
+                      className="flex-1 rounded border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100"
+                    />
+                    <button
+                      type="submit"
+                      className="rounded bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
+                    >
+                      Save
+                    </button>
+                  </form>
+                )}
 
                 {/* Provider Data Policy Summary Box */}
                 {currentProviderInfo && (
@@ -1204,6 +1528,19 @@ export function MapLeadPlatform({
               />
 
               <select
+                value={filterProjectId}
+                onChange={(e) => setFilterProjectId(e.target.value)}
+                className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200"
+              >
+                <option value="">All Search Projects</option>
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+
+              <select
                 value={filterCategory}
                 onChange={(e) => setFilterCategory(e.target.value)}
                 className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200"
@@ -1279,6 +1616,7 @@ export function MapLeadPlatform({
                 onClick={() => {
                   setFilterCategory("");
                   setFilterStatus("");
+                  setFilterProjectId("");
                   setFilterWebsite("all");
                   setFilterPhone("all");
                   setFilterMinRating(0);
@@ -1367,6 +1705,45 @@ export function MapLeadPlatform({
       ================================================================== */}
       {activeSection === "projects" && (
         <div className="space-y-6">
+          {/* Create Project Form */}
+          <form
+            onSubmit={handleCreateProject}
+            className="flex flex-wrap items-end gap-3 rounded-xl border border-zinc-800 bg-zinc-900/40 p-4"
+          >
+            <div className="min-w-[200px] flex-1">
+              <label className="block text-[11px] font-medium text-zinc-300">
+                New Project Name
+              </label>
+              <input
+                type="text"
+                value={newProjectName}
+                onChange={(e) => setNewProjectName(e.target.value)}
+                placeholder="e.g. New Cairo Specialty Clinics Q1"
+                className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-100"
+              />
+            </div>
+            <div className="min-w-[240px] flex-[2]">
+              <label className="block text-[11px] font-medium text-zinc-300">
+                Campaign Description
+              </label>
+              <input
+                type="text"
+                value={newProjectDesc}
+                onChange={(e) => setNewProjectDesc(e.target.value)}
+                placeholder="Target vertical, outreach objective, or geographic territory..."
+                className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-100"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={!newProjectName.trim()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-40"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Create Project
+            </button>
+          </form>
+
           <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
             {projects.map((proj) => (
               <div
@@ -1403,7 +1780,10 @@ export function MapLeadPlatform({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setActiveSection("leads")}
+                    onClick={() => {
+                      setFilterProjectId(proj.id);
+                      setActiveSection("leads");
+                    }}
                     className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-200 hover:border-zinc-600"
                   >
                     View Leads
@@ -1507,7 +1887,7 @@ export function MapLeadPlatform({
                   </div>
                   <div>
                     <span className="text-zinc-400">
-                      Verified Website Emails Found:
+                      Public Website Emails Found:
                     </span>{" "}
                     <strong className="text-emerald-400">
                       +{enrichmentSummary.emails_discovered}
@@ -1522,6 +1902,11 @@ export function MapLeadPlatform({
                     </strong>
                   </div>
                 </div>
+                {enrichmentSummary.notice && (
+                  <p className="mt-2 text-[11px] text-amber-300">
+                    {enrichmentSummary.notice}
+                  </p>
+                )}
               </div>
             )}
           </div>
@@ -1659,65 +2044,71 @@ export function MapLeadPlatform({
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           <div className="space-y-4 lg:col-span-5">
             <div className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-5 space-y-4">
-              <h2 className="text-base font-semibold text-zinc-100">
-                Policy-Compliant Lead Export Workbench
-              </h2>
-              <p className="text-xs text-zinc-400">
-                Generate spreadsheets or structured data exports with preserved E.164 phone text,
-                clickable website & Google Maps links, and automatic Provider Data Policy filtering.
-              </p>
+              <div>
+                <h2 className="text-base font-semibold text-zinc-100">
+                  Policy-Compliant Lead Export Workbench
+                </h2>
+                <p className="mt-1 text-xs text-zinc-400">
+                  Generate genuine Office Open XML Excel workbooks (<code className="text-indigo-300">.xlsx</code>),
+                  UTF-8 BOM CSV spreadsheets (<code className="text-indigo-300">.csv</code>), or structured JSON packages
+                  with preserved E.164 phone text, clickable website & Google Maps hyperlinks, frozen header rows, and
+                  automatic Provider Data Policy filtering.
+                </p>
+              </div>
 
               <div>
-                <label className="block text-xs font-medium text-zinc-300">
+                <label
+                  htmlFor="export-format-select"
+                  className="block text-xs font-medium text-zinc-300"
+                >
                   Export Format
                 </label>
                 <select
+                  id="export-format-select"
                   value={exportFormat}
                   onChange={(e) =>
-                    setExportFormat(
-                      e.target.value as "csv" | "json" | "xlsx" | "pdf"
-                    )
+                    setExportFormat(e.target.value as ExportFormat)
                   }
                   className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100"
                 >
-                  <option value="csv">
-                    CSV Spreadsheet (.csv — Excel & HubSpot Ready)
-                  </option>
                   <option value="xlsx">
-                    Excel Workbook (.xlsx compatible tabular export)
+                    Excel Workbook (.xlsx — Genuine Office Open XML with Hyperlinks & Filters)
+                  </option>
+                  <option value="csv">
+                    CSV Spreadsheet (.csv — UTF-8 with BOM for Excel & HubSpot)
                   </option>
                   <option value="json">
                     Structured JSON (.json — API & CRM Ingestion)
-                  </option>
-                  <option value="pdf">
-                    Executive Summary Report (.pdf / .csv data pack)
                   </option>
                 </select>
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-zinc-300">
-                  Lead Selection Preset
+                <label
+                  htmlFor="export-preset-select"
+                  className="block text-xs font-medium text-zinc-300"
+                >
+                  Lead Scope / Selection Preset
                 </label>
                 <select
+                  id="export-preset-select"
                   value={exportPreset}
                   onChange={(e) =>
-                    setExportPreset(
-                      e.target.value as
-                        | "all"
-                        | "selected"
-                        | "with_phone"
-                        | "with_website"
-                        | "without_website"
-                    )
+                    setExportPreset(e.target.value as ExportPreset)
                   }
                   className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100"
                 >
                   <option value="all">
-                    All Project Leads ({leads.length} records)
+                    All Workspace Leads ({leads.length} records)
                   </option>
                   <option value="selected">
                     Selected Leads Only ({selectedLeadIds.size} records)
+                  </option>
+                  <option value="filtered">
+                    Current Filtered View ({filteredLeads.length} records)
+                  </option>
+                  <option value="project">
+                    Leads from a Specific Search Project
                   </option>
                   <option value="with_phone">
                     Only Leads with Verified Phone Numbers
@@ -1731,42 +2122,184 @@ export function MapLeadPlatform({
                 </select>
               </div>
 
+              {exportPreset === "project" && (
+                <div>
+                  <label
+                    htmlFor="export-project-select"
+                    className="block text-xs font-medium text-zinc-300"
+                  >
+                    Target Search Project
+                  </label>
+                  <select
+                    id="export-project-select"
+                    value={exportProjectId}
+                    onChange={(e) => setExportProjectId(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100"
+                  >
+                    {projects.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.leads_count} leads)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {/* Custom Column Selection */}
+              <div className="space-y-2 rounded-lg border border-zinc-800/80 bg-zinc-950/60 p-3">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium text-zinc-200">
+                    Export Columns ({exportColumns.size}/{EXPORTABLE_COLUMNS.length})
+                  </span>
+                  <div className="flex items-center gap-2 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExportColumns(
+                          new Set(EXPORTABLE_COLUMNS.map((c) => c.key))
+                        )
+                      }
+                      className="text-indigo-400 hover:text-indigo-300"
+                    >
+                      Select All
+                    </button>
+                    <span className="text-zinc-600">·</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExportColumns(
+                          new Set(
+                            EXPORTABLE_COLUMNS.filter((c) => c.defaultOn).map(
+                              (c) => c.key
+                            )
+                          )
+                        )
+                      }
+                      className="text-zinc-400 hover:text-zinc-200"
+                    >
+                      Reset Default
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid max-h-48 grid-cols-1 gap-1 overflow-y-auto pr-1 sm:grid-cols-2">
+                  {EXPORTABLE_COLUMNS.map((col) => (
+                    <label
+                      key={col.key}
+                      className="flex cursor-pointer items-center gap-2 rounded px-1.5 py-1 text-[11px] text-zinc-300 hover:bg-zinc-900"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={exportColumns.has(col.key)}
+                        onChange={() => toggleExportColumn(col.key)}
+                        className="rounded border-zinc-700 bg-zinc-950 text-indigo-600"
+                      />
+                      <span className="truncate">{col.label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              {exportError && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200"
+                >
+                  {exportError}
+                </div>
+              )}
+
               <button
                 type="button"
-                onClick={handleGenerateExport}
-                className="flex w-full items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-xs font-semibold text-white shadow-sm hover:bg-indigo-500"
+                disabled={exporting}
+                onClick={() => void handleGenerateExport()}
+                className="flex w-full items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-xs font-semibold text-white shadow-sm hover:bg-indigo-500 disabled:opacity-50"
               >
                 <Download className="h-4 w-4" />
-                Generate & Download Export File
+                {exporting
+                  ? "Building Workbook..."
+                  : `Generate & Download ${exportFormat.toUpperCase()} File`}
               </button>
             </div>
           </div>
 
           <div className="space-y-4 lg:col-span-7">
-            <div className="rounded-xl border border-zinc-800 bg-zinc-900/30 p-5">
-              <h3 className="text-sm font-semibold text-zinc-100">
-                Provider Data Policy Compliance Verification
-              </h3>
-              <p className="mt-1 text-xs text-zinc-400">
-                Every export runs through <code className="text-indigo-300">filter_exportable_fields()</code>.
-                Google Places content fields are automatically excluded from permanent file exports by
-                default (retaining Place ID + user-owned CRM notes/statuses/tags), whereas Demo,
-                Overture Maps, and First-Party Website Enrichment fields are exported in full.
-              </p>
+            <div className="rounded-xl border border-zinc-800 bg-zinc-900/30 p-5 space-y-4">
+              <div>
+                <h3 className="text-sm font-semibold text-zinc-100">
+                  Provider Data Policy Compliance & Export Verification
+                </h3>
+                <p className="mt-1 text-xs text-zinc-400">
+                  Every export runs through <code className="text-indigo-300">filter_exportable_fields()</code>.
+                  Google Places content fields are automatically excluded from permanent file exports by
+                  default (retaining Place ID + user-owned CRM notes/statuses/tags), whereas Demo,
+                  Overture Maps, and First-Party Website Enrichment fields are exported in full.
+                </p>
+              </div>
 
               {lastExportResult && (
-                <div className="mt-4 space-y-3">
-                  <div className="rounded-lg border border-emerald-500/30 bg-emerald-950/20 p-3 text-xs text-emerald-200">
-                    Generated <strong>{lastExportResult.filename}</strong> with{" "}
-                    <strong>{lastExportResult.row_count}</strong> rows and{" "}
-                    <strong>{lastExportResult.included_columns.length}</strong>{" "}
-                    columns.
+                <div className="rounded-lg border border-emerald-500/30 bg-emerald-950/20 p-3.5 text-xs text-emerald-200">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      Downloaded <strong>{lastExportResult.filename}</strong>
+                    </span>
+                    <span className="font-mono text-[11px] tabular-nums">
+                      {lastExportResult.rowCount} rows ·{" "}
+                      {(lastExportResult.sizeBytes / 1024).toFixed(1)} KB
+                    </span>
                   </div>
-                  <pre className="max-h-80 overflow-auto rounded-lg border border-zinc-800 bg-zinc-950 p-3 font-mono text-[11px] text-zinc-300">
-                    {lastExportResult.content.slice(0, 2200)}
-                  </pre>
+                  {lastExportResult.excludedColumns.length > 0 && (
+                    <div className="mt-1 text-[11px] text-amber-300">
+                      Policy-restricted columns omitted:{" "}
+                      {lastExportResult.excludedColumns.join(", ")}
+                    </div>
+                  )}
                 </div>
               )}
+
+              {/* Export History Table */}
+              <div>
+                <h4 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                  Recent Export Jobs ({exportHistory.length})
+                </h4>
+                {exportHistory.length === 0 ? (
+                  <p className="mt-2 text-xs text-zinc-500">
+                    No exports generated in this session yet. Choose a format and click download to generate your first workbook.
+                  </p>
+                ) : (
+                  <div className="mt-2 divide-y divide-zinc-800/80 rounded-lg border border-zinc-800 bg-zinc-950 text-xs">
+                    {exportHistory.slice(0, 8).map((item) => (
+                      <div
+                        key={item.id}
+                        className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate font-mono text-zinc-100">
+                            {item.filename}
+                          </div>
+                          <div className="text-[11px] text-zinc-400">
+                            Preset: <span className="text-zinc-300">{item.preset}</span> ·{" "}
+                            {new Date(item.created_at).toLocaleTimeString()}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 font-mono text-[11px] tabular-nums">
+                          <span className="rounded bg-zinc-900 px-2 py-0.5 text-zinc-300">
+                            {item.row_count} rows
+                          </span>
+                          {item.size_bytes !== undefined && (
+                            <span className="text-zinc-400">
+                              {(item.size_bytes / 1024).toFixed(1)} KB
+                            </span>
+                          )}
+                          <span className="rounded bg-indigo-500/15 px-2 py-0.5 uppercase text-indigo-300">
+                            {item.format}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         </div>
