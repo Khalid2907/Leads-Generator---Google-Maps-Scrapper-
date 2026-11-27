@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import hashlib
 import uuid
+from asyncio import Lock, to_thread
+from copy import deepcopy
 from datetime import UTC, datetime
 from typing import Any
 
@@ -46,6 +48,7 @@ from app.schemas.api import (
     SearchExecuteResponse,
     SearchJobSummaryOut,
 )
+from app.services.demo_workspace import DEMO_PROJECTS, DEMO_SAVED_CONFIGS, DEMO_TEAM_MEMBERS
 from app.services.exporter import (
     CSV_MIME,
     JSON_MIME,
@@ -82,154 +85,43 @@ DEFAULT_EXPORT_COLUMNS: list[str] = [
 
 
 class WorkspaceStore:
-    """Thread-safe in-process workspace state for Phase 1 foundation & interactive UI."""
+    """In-process workspace state for the interactive application."""
 
     def __init__(self) -> None:
         self.leads: dict[str, dict[str, Any]] = {}
         self.ext_index: dict[tuple[str, str], str] = {}
-        self.projects: list[dict[str, Any]] = [
-            {
-                "id": "proj-cairo-healthcare",
-                "name": "Greater Cairo Medical & Dental Directory",
-                "description": "High-priority dental, dermatology, and specialty clinics across Cairo & Giza.",
-                "color": "#4F46E5",
-                "created_at": "2026-11-20T09:00:00Z",
-            },
-            {
-                "id": "proj-zayed-expansion",
-                "name": "Sheikh Zayed & 6th of October Clinics",
-                "description": "Outreach campaign targeting clinics without modern booking websites.",
-                "color": "#0EA5E9",
-                "created_at": "2026-11-22T11:30:00Z",
-            },
-            {
-                "id": "proj-alex-specialists",
-                "name": "Alexandria Coastal Healthcare Network",
-                "description": "Cardiology, ophthalmology, and diagnostic labs in Alexandria.",
-                "color": "#10B981",
-                "created_at": "2026-11-24T14:15:00Z",
-            },
-        ]
-        self.saved_configs: list[dict[str, Any]] = [
-            {
-                "id": "cfg-cairo-dentists",
-                "name": "All Dentists in Cairo (10 km)",
-                "provider": "demo",
-                "category_key": "dentist",
-                "keywords": "dental implant clinic",
-                "field_tier": "enterprise",
-                "areas": [
-                    {
-                        "type": "circle",
-                        "center": {"lat": 30.0444, "lng": 31.2357},
-                        "radius_m": 10000,
-                        "label": "Central Cairo",
-                    }
-                ],
-                "filters": {},
-            },
-            {
-                "id": "cfg-zayed-derm",
-                "name": "Dermatologists within 15 km of Sheikh Zayed",
-                "provider": "demo",
-                "category_key": "dermatologist",
-                "keywords": "dermatology laser clinic",
-                "field_tier": "enterprise_atmosphere",
-                "areas": [
-                    {
-                        "type": "circle",
-                        "center": {"lat": 30.0385, "lng": 30.9833},
-                        "radius_m": 15000,
-                        "label": "Sheikh Zayed City",
-                    }
-                ],
-                "filters": {},
-            },
-            {
-                "id": "cfg-alex-clinics",
-                "name": "All Clinics in Alexandria without Websites",
-                "provider": "demo",
-                "category_key": "clinic",
-                "keywords": "poly-clinic medical center",
-                "field_tier": "enterprise",
-                "areas": [
-                    {
-                        "type": "circle",
-                        "center": {"lat": 31.2001, "lng": 29.9187},
-                        "radius_m": 12000,
-                        "label": "Alexandria Corniche",
-                    }
-                ],
-                "filters": {"has_website": False},
-            },
-        ]
-        self.team_members: list[dict[str, Any]] = [
-            {
-                "id": "usr-owner-1",
-                "full_name": "Khalid Al-Mansoor",
-                "email": "khalid@maplead.io",
-                "role": "owner",
-                "status": "active",
-                "assigned_leads": 0,
-            },
-            {
-                "id": "usr-admin-2",
-                "full_name": "Nour El-Din Hassan",
-                "email": "nour.hassan@maplead.io",
-                "role": "admin",
-                "status": "active",
-                "assigned_leads": 0,
-            },
-            {
-                "id": "usr-mgr-3",
-                "full_name": "Salma Farouk",
-                "email": "salma.farouk@maplead.io",
-                "role": "manager",
-                "status": "active",
-                "assigned_leads": 0,
-            },
-            {
-                "id": "usr-mem-4",
-                "full_name": "Omar Abdelrahman",
-                "email": "omar.a@maplead.io",
-                "role": "member",
-                "status": "active",
-                "assigned_leads": 0,
-            },
-            {
-                "id": "usr-view-5",
-                "full_name": "Laila Mostafa",
-                "email": "laila.m@maplead.io",
-                "role": "viewer",
-                "status": "active",
-                "assigned_leads": 0,
-            },
-        ]
+        self.projects = deepcopy(DEMO_PROJECTS)
+        self.saved_configs = deepcopy(DEMO_SAVED_CONFIGS)
+        self.team_members = deepcopy(DEMO_TEAM_MEMBERS)
         self.search_jobs: list[SearchJobSummaryOut] = []
         self.export_history: list[dict[str, Any]] = []
         self._seeded = False
+        self._seed_lock = Lock()
 
     async def ensure_demo_seed(self, settings: Settings, registry: ProviderRegistry) -> None:
-        if self._seeded or settings.app_mode != AppMode.DEMO:
+        if settings.app_mode != AppMode.DEMO:
             return
-        self._seeded = True
-        req = SearchExecuteRequest(
-            provider="demo",
-            project_id="proj-cairo-healthcare",
-            category_key="dentist",
-            keywords="dental clinic",
-            field_tier=FieldTier.ENTERPRISE_ATMOSPHERE,
-            areas=[
-                CircleAreaIn(
-                    type="circle",
-                    center=LatLngIn(lat=30.0444, lng=31.2357),
-                    radius_m=6000,
-                    label="Cairo Medical Core",
-                )
-            ],
-            max_cells_to_execute=6,
-        )
-        await self.execute_search(req, settings=settings, registry=registry)
+        async with self._seed_lock:
+            if self._seeded:
+                return
+            req = SearchExecuteRequest(
+                provider="demo",
+                project_id="proj-cairo-healthcare",
+                category_key="dentist",
+                keywords="dental clinic",
+                field_tier=FieldTier.ENTERPRISE_ATMOSPHERE,
+                areas=[
+                    CircleAreaIn(
+                        type="circle",
+                        center=LatLngIn(lat=30.0444, lng=31.2357),
+                        radius_m=6000,
+                        label="Cairo Medical Core",
+                    )
+                ],
+                max_cells_to_execute=6,
+            )
+            await self.execute_search(req, settings=settings, registry=registry)
+            self._seeded = True
 
     def _find_duplicate_lead_id(self, biz: NormalizedBusiness) -> str | None:
         direct = self.ext_index.get((biz.provider, biz.external_id))
@@ -863,7 +755,7 @@ class WorkspaceStore:
         for p_key in sorted({c["provider"] for c in candidates}):
             pol = get_provider_policy(p_key)
             non_exp = pol.non_exportable_fields()
-            if non_exp and not req.include_policy_restricted:
+            if non_exp:
                 excluded_cols.update(col for col in requested_cols if col in non_exp)
                 policy_notices.append(f"Provider '{p_key}' policy applied: {pol.summary}")
 
@@ -877,13 +769,26 @@ class WorkspaceStore:
     def build_export_file(self, req: ExportRequest) -> dict[str, Any]:
         """Produce real file bytes (XLSX / CSV / JSON) for download."""
         records, cols, excluded, notices = self._collect_export(req)
-        if req.format == "xlsx":
-            content, mime = build_xlsx(records, cols), XLSX_MIME
-        elif req.format == "csv":
-            content, mime = build_csv(records, cols), CSV_MIME
-        else:
-            content, mime = build_json(records, cols, notices), JSON_MIME
+        content, mime = _render_export(req.format, records, cols, notices)
+        return self._record_export(req, content, mime, len(records), cols, excluded, notices)
 
+    async def prepare_export_download(self, req: ExportRequest) -> dict[str, Any]:
+        """Read and update the workspace on the event loop; render a snapshot in a thread."""
+        records, cols, excluded, notices = self._collect_export(req)
+        snapshot = deepcopy([{col: record.get(col) for col in cols} for record in records])
+        content, mime = await to_thread(_render_export, req.format, snapshot, cols, notices)
+        return self._record_export(req, content, mime, len(snapshot), cols, excluded, notices)
+
+    def _record_export(
+        self,
+        req: ExportRequest,
+        content: bytes,
+        mime: str,
+        row_count: int,
+        cols: list[str],
+        excluded: list[str],
+        notices: list[str],
+    ) -> dict[str, Any]:
         export_id = f"exp-{uuid.uuid4().hex[:8]}"
         now = datetime.now(UTC)
         filename = f"maplead-leads-{req.preset}-{now.strftime('%Y%m%d-%H%M%S')}.{req.format}"
@@ -894,7 +799,7 @@ class WorkspaceStore:
                 "format": req.format,
                 "preset": req.preset,
                 "filename": filename,
-                "row_count": len(records),
+                "row_count": row_count,
                 "size_bytes": len(content),
                 "excluded_policy_columns": excluded,
                 "created_at": now.isoformat(),
@@ -906,7 +811,7 @@ class WorkspaceStore:
             "filename": filename,
             "mime_type": mime,
             "content": content,
-            "row_count": len(records),
+            "row_count": row_count,
             "included_columns": cols,
             "excluded_policy_columns": excluded,
             "policy_notices": notices,
@@ -1003,8 +908,14 @@ class WorkspaceStore:
         return cfg
 
 
-_STORE_SINGLETON = WorkspaceStore()
-
-
-def get_workspace_store() -> WorkspaceStore:
-    return _STORE_SINGLETON
+def _render_export(
+    output_format: str,
+    records: list[dict[str, Any]],
+    columns: list[str],
+    notices: list[str],
+) -> tuple[bytes, str]:
+    if output_format == "xlsx":
+        return build_xlsx(records, columns), XLSX_MIME
+    if output_format == "csv":
+        return build_csv(records, columns), CSV_MIME
+    return build_json(records, columns, notices), JSON_MIME

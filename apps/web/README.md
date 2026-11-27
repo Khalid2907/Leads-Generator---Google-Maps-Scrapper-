@@ -1,17 +1,5 @@
-# MapLead Web Frontend (`apps/web`)
+# MAPLEAD web
 
-Next.js (App Router) + TypeScript + Tailwind CSS v4 frontend for MapLead.
+Next.js App Router frontend. Run `npm ci` and `npm run dev` from this directory. The app defaults to a same-origin `/api/v1` proxy targeting the local API on port 8088. Copy `.env.example` to `.env.local` to change the backend origin or enable the optional Google map.
 
-## Features
-- **10 Navigation Sections**: Dashboard, Discover Leads, My Leads, Search Projects, Maps, Enrichment, Analytics, Exports, Team, Settings.
-- **Interactive Quadtree Map**: Plots circular geographic search areas, planned adaptive quadtree cells, and business markers using either `@vis.gl/react-google-maps` (`AdvancedMarker` + `google.maps.Circle` / `Rectangle`) when `NEXT_PUBLIC_GOOGLE_MAPS_BROWSER_KEY` is provided, or a zero-key vector geospatial canvas fallback.
-- **Provider Data Policy UI**: Displays field-group retention, TTLs, attribution, and export compliance notices.
-
-## Commands
-
-```bash
-npm install
-npm run typecheck
-npm run build
-npm run dev
-```
+Run `npm run typecheck` and `npm run build` to verify changes. See the [Vercel deployment guide](../../docs/deployment/README.md) and [environment settings](../../docs/deployment/environment.md).

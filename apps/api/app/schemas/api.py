@@ -393,7 +393,7 @@ class ExportRequest(BaseModel):
     project_id: str | None = Field(default=None, max_length=80)
     filters: ExportFilters | None = None
     columns: list[str] | None = Field(default=None, max_length=60)
-    include_policy_restricted: bool = False
+    include_policy_restricted: bool = Field(default=False, deprecated=True)
 
 
 class ExportResponse(BaseModel):

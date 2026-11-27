@@ -205,3 +205,13 @@ def test_download_endpoint_returns_binary_xlsx() -> None:
 
         bad = client.post("/api/v1/exports/generate", json={"format": "xlsx"})
         assert bad.status_code in (400, 422)
+
+
+def test_legacy_flag_cannot_include_provider_restricted_columns(store: WorkspaceStore) -> None:
+    store.leads["lead-1"]["provider"] = "google_places"
+    result = store.build_export_file(
+        ExportRequest(format="csv", columns=["external_id", "name"], include_policy_restricted=True)
+    )
+
+    assert result["included_columns"] == ["external_id"]
+    assert result["excluded_policy_columns"] == ["name"]

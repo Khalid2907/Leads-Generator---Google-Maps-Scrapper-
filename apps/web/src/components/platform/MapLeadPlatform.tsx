@@ -74,6 +74,10 @@ import type {
   TeamMember,
 } from "@/lib/types";
 
+import { AnalyticsSection } from "./AnalyticsSection";
+import { SettingsSection } from "./SettingsSection";
+import { TeamSection } from "./TeamSection";
+
 interface MapLeadPlatformProps {
   initialSection?: NavSection;
 }
@@ -1925,117 +1929,7 @@ export function MapLeadPlatform({
       {/* =================================================================
           SECTION 7: ANALYTICS & INTELLIGENCE
       ================================================================== */}
-      {activeSection === "analytics" && (
-        <div className="space-y-6">
-          <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
-            {/* Leads by Category */}
-            <div className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-4">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
-                Leads by Business Category
-              </h3>
-              <div className="mt-3 space-y-2.5 text-xs">
-                {(analytics?.by_category || []).map((item) => {
-                  const pct = Math.min(
-                    100,
-                    Math.round(
-                      (item.count / Math.max(1, analytics?.total_leads || 1)) *
-                        100
-                    )
-                  );
-                  return (
-                    <div key={item.key}>
-                      <div className="flex justify-between text-zinc-200">
-                        <span className="capitalize">
-                          {item.key.replace(/_/g, " ")}
-                        </span>
-                        <span className="font-mono tabular-nums">
-                          {item.count} ({pct}%)
-                        </span>
-                      </div>
-                      <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-zinc-800">
-                        <div
-                          className="h-full bg-indigo-500"
-                          style={{ width: `${pct}%` }}
-                        />
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Leads by Geographic District */}
-            <div className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-4">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
-                Geographic Distribution
-              </h3>
-              <div className="mt-3 space-y-2.5 text-xs">
-                {(analytics?.by_city || []).map((item) => {
-                  const pct = Math.min(
-                    100,
-                    Math.round(
-                      (item.count / Math.max(1, analytics?.total_leads || 1)) *
-                        100
-                    )
-                  );
-                  return (
-                    <div key={item.city}>
-                      <div className="flex justify-between text-zinc-200">
-                        <span>{item.city}</span>
-                        <span className="font-mono tabular-nums">
-                          {item.count} ({pct}%)
-                        </span>
-                      </div>
-                      <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-zinc-800">
-                        <div
-                          className="h-full bg-sky-500"
-                          style={{ width: `${pct}%` }}
-                        />
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* CRM Lead Status Distribution */}
-            <div className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-4">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
-                Lead Qualification Funnel
-              </h3>
-              <div className="mt-3 space-y-2.5 text-xs">
-                {(analytics?.by_status || []).map((item) => {
-                  const pct = Math.min(
-                    100,
-                    Math.round(
-                      (item.count / Math.max(1, analytics?.total_leads || 1)) *
-                        100
-                    )
-                  );
-                  return (
-                    <div key={item.status}>
-                      <div className="flex justify-between text-zinc-200">
-                        <span className="capitalize">
-                          {item.status.replace(/_/g, " ")}
-                        </span>
-                        <span className="font-mono tabular-nums">
-                          {item.count} ({pct}%)
-                        </span>
-                      </div>
-                      <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-zinc-800">
-                        <div
-                          className="h-full bg-emerald-500"
-                          style={{ width: `${pct}%` }}
-                        />
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      {activeSection === "analytics" && <AnalyticsSection analytics={analytics} />}
 
       {/* =================================================================
           SECTION 8: EXPORT SYSTEM
@@ -2230,10 +2124,8 @@ export function MapLeadPlatform({
                   Provider Data Policy Compliance & Export Verification
                 </h3>
                 <p className="mt-1 text-xs text-zinc-400">
-                  Every export runs through <code className="text-indigo-300">filter_exportable_fields()</code>.
-                  Google Places content fields are automatically excluded from permanent file exports by
-                  default (retaining Place ID + user-owned CRM notes/statuses/tags), whereas Demo,
-                  Overture Maps, and First-Party Website Enrichment fields are exported in full.
+                  Exports omit fields restricted by the source provider. Google Place IDs and eligible
+                  workspace fields can be exported.
                 </p>
               </div>
 
@@ -2306,90 +2198,14 @@ export function MapLeadPlatform({
       )}
 
       {/* =================================================================
-          SECTION 9: TEAM COLLABORATION & 5-ROLE RBAC
+          SECTION 9: TEAM
       ================================================================== */}
-      {activeSection === "team" && (
-        <div className="space-y-6">
-          <div className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-5">
-            <h2 className="text-base font-semibold text-zinc-100">
-              Workspace Team Members & Role-Based Access Control
-            </h2>
-            <p className="mt-1 text-xs text-zinc-400">
-              Enforces the 5-tier RBAC hierarchy: Owner, Admin, Manager, Member, Viewer.
-            </p>
-
-            <div className="mt-4 divide-y divide-zinc-800 text-xs">
-              {teamMembers.map((member) => (
-                <div
-                  key={member.id}
-                  className="flex flex-wrap items-center justify-between gap-3 py-3"
-                >
-                  <div>
-                    <div className="font-semibold text-zinc-100">
-                      {member.full_name}
-                    </div>
-                    <div className="text-zinc-400">{member.email}</div>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <span className="rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-1 font-mono text-[11px] text-zinc-300 tabular-nums">
-                      {member.assigned_leads} assigned leads
-                    </span>
-                    <span className="rounded-md bg-indigo-500/15 px-2.5 py-1 text-[11px] font-semibold uppercase text-indigo-300">
-                      {member.role}
-                    </span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
+      {activeSection === "team" && <TeamSection teamMembers={teamMembers} />}
 
       {/* =================================================================
           SECTION 10: SETTINGS, CREDENTIALS & DATA RETENTION
       ================================================================== */}
-      {activeSection === "settings" && (
-        <div className="space-y-6">
-          <div className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-5 space-y-4">
-            <h2 className="text-base font-semibold text-zinc-100">
-              Provider Credentials, API Key Separation & Security
-            </h2>
-            <p className="text-xs text-zinc-400">
-              Server-side discovery keys are never shipped to the browser. Configure keys in{" "}
-              <code className="text-indigo-300">.env</code> or via your cloud secret manager.
-            </p>
-
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              {providers.map((prov) => (
-                <div
-                  key={prov.key}
-                  className="rounded-xl border border-zinc-800 bg-zinc-950 p-4 text-xs space-y-2"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-zinc-100">
-                      {prov.name}
-                    </span>
-                    <span
-                      className={`rounded px-2 py-0.5 text-[10px] font-semibold uppercase ${
-                        prov.configured
-                          ? "bg-emerald-500/15 text-emerald-300"
-                          : "bg-amber-500/15 text-amber-300"
-                      }`}
-                    >
-                      {prov.configured ? "Configured" : "Key Not Set"}
-                    </span>
-                  </div>
-                  <div className="text-zinc-400">{prov.status_message}</div>
-                  <div className="rounded border border-zinc-800/80 bg-zinc-900/50 p-2 text-[11px] text-zinc-400">
-                    <strong>Policy ({prov.policy.attribution}):</strong>{" "}
-                    {prov.policy.summary}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
+      {activeSection === "settings" && <SettingsSection providers={providers} />}
 
       {/* Native <dialog> Lead Inspector Modal */}
       <LeadInspectorDialog

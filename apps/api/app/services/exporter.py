@@ -138,7 +138,7 @@ def _safe_url(value: Any) -> str | None:
 
 def build_xlsx(records: list[dict[str, Any]], columns: list[str], *, sheet_title: str = "Leads") -> bytes:
     wb = Workbook()
-    ws = wb.active
+    ws = wb.worksheets[0]
     ws.title = sheet_title[:31]
 
     header_font = Font(bold=True, color="FFFFFF")
@@ -147,10 +147,10 @@ def build_xlsx(records: list[dict[str, Any]], columns: list[str], *, sheet_title
 
     specs = [COLUMN_SPECS[c] for c in columns]
     for idx, spec in enumerate(specs, start=1):
-        cell = ws.cell(row=1, column=idx, value=spec.label)
-        cell.font = header_font
-        cell.fill = header_fill
-        cell.alignment = Alignment(vertical="center", wrap_text=True)
+        header_cell = ws.cell(row=1, column=idx, value=spec.label)
+        header_cell.font = header_font
+        header_cell.fill = header_fill
+        header_cell.alignment = Alignment(vertical="center", wrap_text=True)
         ws.column_dimensions[get_column_letter(idx)].width = spec.width
 
     for r_idx, rec in enumerate(records, start=2):

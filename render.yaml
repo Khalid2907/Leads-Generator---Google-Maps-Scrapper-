@@ -1,5 +1,4 @@
-# Render Blueprint for MapLead FastAPI Backend + Managed Postgres & Redis
-# Pair with Vercel hosting the Next.js frontend (Root Directory: apps/web).
+# Protected staging API. Pair with Vercel Deployment Protection and the server-side web proxy.
 services:
   - type: web
     name: maplead-api
@@ -11,16 +10,14 @@ services:
       - key: APP_MODE
         value: demo
       - key: ENVIRONMENT
-        value: production
+        value: staging
       - key: LOG_LEVEL
         value: INFO
       - key: LOG_JSON
         value: "true"
-      - key: PORT
-        value: "8000"
-      - key: JWT_SECRET_KEY
-        generateValue: true
+      - key: CHECK_INFRA_ON_HEALTH
+        value: "false"
       - key: CORS_ORIGINS
-        sync: false
-      - key: GOOGLE_PLACES_SERVER_KEY
+        value: ""
+      - key: STAGING_GATEWAY_TOKEN
         sync: false

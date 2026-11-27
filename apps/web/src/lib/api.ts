@@ -13,7 +13,7 @@ import type {
 } from "./types";
 
 export const API_BASE_URL =
-  process.env.NEXT_PUBLIC_API_URL || "";
+  (process.env.NEXT_PUBLIC_API_URL || "").replace(/\/$/, "");
 
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE_URL}${path}`, {

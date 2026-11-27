@@ -29,6 +29,7 @@ class Settings(BaseSettings):
     environment: str = "development"
     log_level: str = "INFO"
     log_json: bool = False
+    staging_gateway_token: SecretStr | None = None
 
     # Server / CORS
     host: str = "0.0.0.0"  # noqa: S104

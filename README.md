@@ -1,69 +1,49 @@
-# MapLead — Advanced Business Lead Generation & Intelligence Platform
+# MAPLEAD
 
-MapLead is a modular, multi-tenant lead intelligence platform that discovers businesses across geographic search areas through authorized providers (Google Places API (New), Overture Maps / Foursquare Open Source Places, and pluggable providers), normalizes and deduplicates records with per-field provenance, manages leads through a CRM pipeline, runs optional enrichment workflows, and exports policy-compliant spreadsheets and reports.
+MAPLEAD is a workspace for geographic business discovery and lead management. It plans area searches with adaptive quadtree cells, normalizes and deduplicates results, displays them on a map, and provides lead filtering, notes, bulk updates, projects, analytics and XLSX, CSV and JSON downloads.
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the complete system architecture, database schema, provider data-policy design, adaptive quadtree acquisition engine, API catalog, cost model, and 7-phase roadmap.
+The web app uses Next.js, React, TypeScript and Tailwind CSS. The API uses FastAPI, Pydantic and Uvicorn. Google Places API (New) powers live discovery, while optional Google Maps JavaScript renders the map. The schema uses SQLAlchemy and PostgreSQL/PostGIS with Alembic. The interactive workspace currently runs in memory and can seed a synthetic development demo.
 
----
+## Local development
 
-## Repository Structure
-
-```
-.
-├── apps/
-│   ├── api/                  # FastAPI backend, domain engine, providers, SQLAlchemy + Alembic
-│   └── web/                  # Next.js (App Router) + TypeScript + Tailwind CSS v4 frontend
-├── docs/
-│   ├── ARCHITECTURE.md       # System architecture, schema, API catalog & roadmap
-│   ├── api-contract-phase1.md
-│   └── adr/                  # Architecture Decision Records (0001..0003)
-├── infra/
-│   └── docker-compose.yml    # PostgreSQL 16 + PostGIS 3.4, Redis 7, MinIO, API, worker, web
-└── .env.example              # Environment template
-```
-
----
-
-## Quick Start (Local Development — No Docker Required for Phase 1)
-
-### 1. Backend API (`apps/api` — port 8000)
+Use Python 3.12+ and Node.js 22 with npm. Docker Compose is optional for database and Redis development. From the repository root, `bash run_local.sh` starts both apps on ports 3001 and 8088. To set up the applications individually, use two terminals.
 
 ```bash
-cd "apps/api"
+cd apps/api
+cp -n .env.example .env
 python3 -m venv .venv
-.venv/bin/pip install -e ".[dev]"
-
-# Run tests & linter
-.venv/bin/pytest -q
-.venv/bin/ruff check .
-
-# Start API in demo mode (synthetic data, zero external calls)
-APP_MODE=demo .venv/bin/uvicorn app.main:create_app --factory --reload --port 8000
+source .venv/bin/activate
+python -m pip install -e '.[dev]'
+uvicorn app.main:app --host 127.0.0.1 --port 8088 --reload
 ```
-
-### 2. Web Application (`apps/web` — port 3000)
 
 ```bash
-cd "apps/web"
-npm install
-npm run dev -- --port 3000
+cd apps/web
+cp -n .env.example .env.local
+npm ci
+npm run dev
 ```
 
-Open `http://localhost:3000` (redirects to `/dashboard`, or go straight to `/discover` to plan multi-area adaptive quadtree searches).
+Open `http://localhost:3000`. FastAPI's local API explorer is at `http://127.0.0.1:8088/docs`. The sample configuration needs no Google keys. The [environment reference](docs/deployment/environment.md) explains provider testing and hosting variables. The [developer guide](docs/development/README.md) covers Compose, infrastructure probes and database initialization.
 
----
-
-## Running With Full Infrastructure (Docker Compose)
+## Checks and build
 
 ```bash
-cp .env.example .env
-docker compose -f infra/docker-compose.yml --env-file .env up --build
+(cd apps/api && .venv/bin/pytest && .venv/bin/ruff check app tests migrations && .venv/bin/mypy app)
+(cd apps/web && npm ci && npm run typecheck && npm run build)
+docker build -t maplead-api:local apps/api
 ```
 
----
+Discovery and exports run through the API process. The [architecture guide](docs/architecture/README.md) records the worker design and current execution model.
 
-## Key Architectural Principles
+## Repository and hosting
 
-1. **Provider Data Policy Enforcement ([ADR-0001](docs/adr/0001-provider-data-policy.md)):** Every provider declares field-level retention and exportability rules. Google Places content is treated according to Google Maps Platform Service Specific Terms (`place_id` retained indefinitely, coordinates cached ≤ 30 days, other content display-only and excluded from exports by default), whereas open/licensed providers (Overture Maps, Foursquare OS Places) and first-party website enrichment populate permanent, exportable fields.
-2. **Adaptive Quadtree Acquisition ([ADR-0002](docs/adr/0002-adaptive-quadtree-acquisition.md)):** Overcomes the 60-result pagination cap per query by tiling search circles into latitude-corrected rectangular cells and recursively subdividing saturated cells down to 250 m, with pre-flight request & USD cost estimation.
-3. **Demo Mode vs. Live Mode:** `APP_MODE=demo` registers a deterministic synthetic provider (`[DEMO]`-prefixed names, zero API cost). `APP_MODE=live` unregisters the demo provider completely and enforces real credentials.
+| Path | Responsibility |
+| --- | --- |
+| `apps/web` | App Router pages, section and shared UI, API client, staging proxy, web lockfile |
+| `apps/api` | API routes, providers, business logic, models, migrations and tests |
+| `infra`, `render.yaml` | Local Compose and protected staging API blueprint |
+| `.github/workflows/checks.yml` | CI checks for each application |
+| `docs` | Audit, architecture, API, development, deployment and delivery report |
+
+Protected staging uses Vercel for the web app and Render for FastAPI. Public production is blocked by workspace authentication, durable data access and background processing. See the [deployment guide](docs/deployment/README.md), [audit](docs/architecture/audit.md) and [delivery report](docs/deployment/delivery.md).

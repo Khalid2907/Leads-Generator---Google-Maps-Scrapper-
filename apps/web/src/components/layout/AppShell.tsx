@@ -98,7 +98,7 @@ export const NAV_ITEMS: NavItemSpec[] = [
   {
     key: "team",
     label: "Team Management",
-    description: "Workspace members, lead assignment distribution, and 5-tier role-based access control.",
+    description: "Workspace members, displayed roles, and lead assignments.",
     group: "Workspace",
     icon: Users,
   },

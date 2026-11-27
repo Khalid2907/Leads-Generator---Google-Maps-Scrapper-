@@ -1,5 +1,7 @@
 # MapLead — Architecture, Risks & Roadmap (v1.0)
 
+See the [current architecture](architecture/README.md) for implemented behavior. This document records the historical architecture proposal.
+
 > Status: **Phase 1 foundation**. This document is the source of truth for the system design. A copy lives in the repo at `docs/ARCHITECTURE.md`.
 
 ---
